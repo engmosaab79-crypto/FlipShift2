@@ -1,0 +1,84 @@
+name: Build FlipShift APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - name: Create minimal Android WebView wrapper
+        run: |
+          mkdir -p app/src/main/java/com/flipshift/game app/src/main/res/values
+          cat <<'EOF' > app/build.gradle
+          plugins { id 'com.android.application' }
+          android {
+            namespace 'com.flipshift.game'
+            compileSdk 34
+            defaultConfig {
+              applicationId 'com.flipshift.game'
+              minSdk 23
+              targetSdk 34
+              versionCode 1
+              versionName '1.0'
+            }
+            buildTypes {
+              release { minifyEnabled false }
+            }
+          }
+          EOF
+          cat <<'EOF' > settings.gradle
+          rootProject.name = 'FlipShift'
+          include ':app'
+          EOF
+          cat <<'EOF' > app/src/main/AndroidManifest.xml
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <application android:label="FlipShift" android:hardwareAccelerated="true">
+              <activity android:name=".MainActivity" android:exported="true"
+                android:screenOrientation="portrait"
+                android:configChanges="orientation|screenSize|keyboardHidden">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+          cat <<'EOF' > app/src/main/java/com/flipshift/game/MainActivity.java
+          package com.flipshift.game;
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+
+          public class MainActivity extends Activity {
+            @Override
+            protected void onCreate(Bundle savedInstanceState) {
+              super.onCreate(savedInstanceState);
+              WebView webView = new WebView(this);
+              WebSettings s = webView.getSettings();
+              s.setJavaScriptEnabled(true);
+              s.setDomStorageEnabled(true);
+              s.setMediaPlaybackRequiresUserGesture(false);
+              setContentView(webView);
+              webView.loadUrl("file:///android_asset/index.html");
+            }
+          }
+          EOF
+      - name: Generate Gradle Wrapper & Build APK
+        run: |
+          gradle wrapper --gradle-version 8.5 --distribution-type bin
+          ./gradlew assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FlipShift-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
