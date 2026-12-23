@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>FlipShift</title>
+  <style>
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%;
+      overflow: hidden; background: #0d0f1d; color: #fff;
+      font-family: system-ui, -apple-system, sans-serif; touch-action: none;
+    }
+    canvas { display: block; width: 100vw; height: 100vh; }
+    .hud {
+      position: fixed; top: 14px; left: 14px; right: 14px;
+      display: flex; justify-content: space-between; align-items: center;
+      pointer-events: none; z-index: 2; font-weight: 700;
+    }
+    .pill {
+      background: rgba(20, 24, 52, 0.8); border: 1px solid rgba(255,255,255,0.14);
+      padding: 8px 14px; border-radius: 999px; font-size: 14px;
+    }
+    .controls { display: flex; gap: 8px; pointer-events: auto; }
+    button {
+      background: #1d2246; color: #fff; border: 1px solid rgba(255,255,255,0.2);
+      border-radius: 999px; padding: 8px 14px; font-size: 14px; cursor: pointer;
+    }
+    .overlay {
+      position: fixed; inset: 0; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; gap: 14px;
+      background: rgba(10, 12, 26, 0.78); z-index: 3; text-align: center; padding: 24px;
+    }
+    .overlay.hidden { display: none; }
+    .title { font-size: 38px; font-weight: 900; letter-spacing: 1px; color: #ffcc00; }
+    .subtitle { color: #cbd2ff; max-width: 340px; line-height: 1.6; }
+    .primary-btn {
+      background: #38f2af; color: #09111e; border: none; font-weight: 800;
+      padding: 12px 28px; border-radius: 999px; font-size: 16px;
+    }
+  </style>
+</head>
+<body>
+  <div class="hud">
+    <div class="pill" id="scoreHud">النقاط: 0 | الأعلى: 0</div>
+    <div class="controls">
+      <button id="muteBtn" type="button">🔊</button>
+      <button id="pauseBtn" type="button">⏸</button>
+    </div>
+  </div>
+
+  <div class="overlay" id="overlay">
+    <div class="title">FlipShift</div>
+    <div class="subtitle" id="overlayMsg">اضغط في أي مكان لعكس الجاذبية، تفادَ الأشواك الحمراء، واجمع العملات.</div>
+    <button class="primary-btn" id="startBtn" type="button">ابدأ اللعب</button>
+  </div>
+
+  <canvas id="game"></canvas>
+
+  <script>
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+    const scoreHud = document.getElementById('scoreHud');
+    const overlay = document.getElementById('overlay');
+    const overlayMsg = document.getElementById('overlayMsg');
+    const startBtn = document.getElementById('startBtn');
+    const pauseBtn = document.getElementById('pauseBtn');
+    const muteBtn = document.getElementById('muteBtn');
+
+    const BEST_KEY = 'flipshift_best_v1';
+    let bestScore = Number(localStorage.getItem(BEST_KEY) || 0);
+    let w = 0, h = 0, dpr = 1;
+    let state = 'menu';
+    let lane = 0, playerY = 0, targetY = 0;
+    let score = 0, coinsCount = 0, speed = 5.5, spawnTimer = 0;
+    let obstacles = [], coins = [], particles = [];
+    let muted = false, audioCtx = null;
+
+    function playTone(freq, duration = 0.08, type = 'sine', gainVal = 0.08) {
+      if (muted) return;
+      try {
+        audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = type;
+        osc.frequency.value = freq;
+        gain.gain.value = gainVal;
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start();
+        osc.stop(audioCtx.currentTime + duration);
+      } catch (_) {}
+    }
+
+    function resize() {
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      w = window.innerWidth;
+      h = window.innerHeight;
+      canvas.width = w * dpr;
+      canvas.height = h * dpr;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      targetY = laneY(lane);
+      if (state === 'menu') playerY = targetY;
+    }
+
+    function laneY(l) {
+      return l === 0 ? h * 0.28 : h * 0.72;
+    }
+
+    function spawnParticles(x, y, color, count = 12) {
+      for (let i = 0; i < count; i++) {
+        const angle = (Math.PI * 2 * i) / count + Math.random() * 0.5;
+        const spd = 1.5 + Math.random() * 4;
+        particles.push({
+          x, y,
+          vx: Math.cos(angle) * spd,
+          vy: Math.sin(angle) * spd,
+          life: 1,
+          color
+        });
+      }
+    }
+
+    function resetGame() {
+      lane = 0;
+      score = 0;
+      coinsCount = 0;
+      speed = 5.5;
+      spawnTimer = 0;
+      obstacles = [];
+      coins = [];
+      particles = [];
+      targetY = laneY(0);
+      playerY = targetY;
+      updateHud();
+    }
+
+    function startGame() {
+      resetGame();
+      state = 'playing';
+      overlay.classList.add('hidden');
+      playTone(520, 0.09, 'triangle');
+    }
+
+    function flipGravity() {
+      if (state !== 'playing') return;
+      lane = lane === 0 ? 1 : 0;
+      targetY = laneY(lane);
+      spawnParticles(w * 0.2, playerY, '#ffcc00', 8);
+      playTone(lane === 0 ? 640 : 420, 0.07, 'sine');
+    }
+
+    function gameOver() {
+      state = 'gameover';
+      if (score > bestScore) {
+        bestScore = score;
+        localStorage.setItem(BEST_KEY, String(bestScore));
+      }
+      updateHud();
+      spawnParticles(w * 0.2, playerY, '#ff3b6b', 22);
+      playTone(170, 0.25, 'sawtooth', 0.1);
+      overlayMsg.textContent = `انتهت الجولة! نتيجتك: ${score} | الأعلى: ${bestScore}`;
+      startBtn.textContent = 'إعادة المحاولة';
+      overlay.classList.remove('hidden');
+    }
+
+    function updateHud() {
+      scoreHud.textContent = `النقاط: ${score} | الأعلى: ${bestScore}`;
+    }
+
+    function spawnWave() {
+      const obsLane = Math.random() < 0.5 ? 0 : 1;
+      const coinLane = Math.random() < 0.65 ? (obsLane === 0 ? 1 : 0) : obsLane;
+      obstacles.push({ x: w + 40, lane: obsLane, size: 34 });
+      coins.push({ x: w + 40, lane: coinLane, collected: false });
+    }
+
+    function update() {
+      if (state !== 'playing') return;
+
+      speed = Math.min(13, speed + 0.0022);
+      playerY += (targetY - playerY) * 0.28;
+
+      spawnTimer -= speed;
+      if (spawnTimer <= 0) {
+        spawnWave();
+        spawnTimer = Math.max(190, 340 - speed * 12) + Math.random() * 110;
+      }
+
+      const px = w * 0.2;
+      const pSize = 34;
+
+      for (let i = obstacles.length - 1; i >= 0; i--) {
+        const o = obstacles[i];
+        o.x -= speed;
+        const oy = laneY(o.lane);
+        if (Math.abs(o.x - px) < (pSize + o.size) * 0.42 && Math.abs(oy - playerY) < (pSize + o.size) * 0.42) {
+          gameOver();
+          break;
+        }
+        if (o.x < -80) {
+          obstacles.splice(i, 1);
+          score += 1;
+          updateHud();
+        }
+      }
+
+      for (let i = coins.length - 1; i >= 0; i--) {
+        const c = coins[i];
+        c.x -= speed;
+        const cy = laneY(c.lane);
+        if (!c.collected && Math.hypot(c.x - px, cy - playerY) < 34) {
+          c.collected = true;
+          coinsCount += 1;
+          score += 3;
+          updateHud();
+          spawnParticles(c.x, cy, '#38f2af', 10);
+          playTone(880, 0.08, 'triangle', 0.07);
+        }
+        if (c.x < -80 || c.collected) coins.splice(i, 1);
+      }
+
+      for (let i = particles.length - 1; i >= 0; i--) {
+        const pt = particles[i];
+        pt.x += pt.vx;
+        pt.y += pt.vy;
+        pt.life -= 0.04;
+        if (pt.life <= 0) particles.splice(i, 1);
+      }
+    }
+
+    function draw() {
+      ctx.fillStyle = '#0d0f1d';
+      ctx.fillRect(0, 0, w, h);
+
+      [0, 1].forEach((l) => {
+        const y = laneY(l) + 24;
+        ctx.fillStyle = '#22274d';
+        ctx.fillRect(0, y, w, 4);
+      });
+
+      coins.forEach((c) => {
+        const cy = laneY(c.lane);
+        ctx.beginPath();
+        ctx.arc(c.x, cy, 13, 0, Math.PI * 2);
+        ctx.fillStyle = '#38f2af';
+        ctx.fill();
+      });
+
+      obstacles.forEach((o) => {
+        const oy = laneY(o.lane);
+        ctx.fillStyle = '#ff3b6b';
+        ctx.beginPath();
+        ctx.moveTo(o.x - o.size / 2, oy + o.size / 2);
+        ctx.lineTo(o.x + o.size / 2, oy + o.size / 2);
+        ctx.lineTo(o.x, oy - o.size / 2);
+        ctx.closePath();
+        ctx.fill();
+      });
+
+      const px = w * 0.2;
+      ctx.fillStyle = '#ffcc00';
+      ctx.fillRect(px - 17, playerY - 17, 34, 34);
+
+      particles.forEach((pt) => {
+        ctx.globalAlpha = Math.max(0, pt.life);
+        ctx.fillStyle = pt.color;
+        ctx.fillRect(pt.x - 3, pt.y - 3, 6, 6);
+      });
+      ctx.globalAlpha = 1;
+    }
+
+    function loop() {
+      update();
+      draw();
+      requestAnimationFrame(loop);
+    }
+
+    startBtn.addEventListener('click', (e) => { e.stopPropagation(); startGame(); });
+    pauseBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (state === 'playing') {
+        state = 'paused';
+        pauseBtn.textContent = '▶';
+        overlayMsg.textContent = 'اللعبة متوقفة مؤقتًا.';
+        startBtn.textContent = 'استئناف';
+        overlay.classList.remove('hidden');
+      } else if (state === 'paused') {
+        state = 'playing';
+        pauseBtn.textContent = '⏸';
+        overlay.classList.add('hidden');
+      }
+    });
+    muteBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      muted = !muted;
+      muteBtn.textContent = muted ? '🔇' : '🔊';
+    });
+    canvas.addEventListener('pointerdown', flipGravity);
+    window.addEventListener('keydown', (e) => {
+      if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'ArrowDown') {
+        e.preventDefault();
+        if (state === 'menu' || state === 'gameover') startGame();
+        else flipGravity();
+      }
+    });
+    window.addEventListener('resize', resize);
+
+    updateHud();
+    resize();
+    loop();
+  </script>
+</body>
+</html>
