@@ -14,12 +14,39 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
-      - name: Create minimal Android WebView wrapper
+      - name: Check & install Android SDK packages
+        run: |
+          export ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-$ANDROID_HOME}
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Create Android WebView wrapper
         run: |
           mkdir -p app/src/main/java/com/flipshift/game app/src/main/res/values
+          cat <<'EOF' > settings.gradle
+          rootProject.name = 'FlipShift'
+          include ':app'
+          EOF
+          cat <<'EOF' > build.gradle
+          buildscript {
+            repositories {
+              google()
+              mavenCentral()
+            }
+            dependencies {
+              classpath 'com.android.tools.build:gradle:8.5.2'
+            }
+          }
+          allprojects {
+            repositories {
+              google()
+              mavenCentral()
+            }
+          }
+          EOF
           cat <<'EOF' > app/build.gradle
-          plugins { id 'com.android.application' }
+          apply plugin: 'com.android.application'
           android {
             namespace 'com.flipshift.game'
             compileSdk 34
@@ -34,10 +61,6 @@ jobs:
               release { minifyEnabled false }
             }
           }
-          EOF
-          cat <<'EOF' > settings.gradle
-          rootProject.name = 'FlipShift'
-          include ':app'
           EOF
           cat <<'EOF' > app/src/main/AndroidManifest.xml
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
@@ -74,10 +97,12 @@ jobs:
             }
           }
           EOF
-      - name: Generate Gradle Wrapper & Build APK
-        run: |
-          gradle wrapper --gradle-version 8.5 --distribution-type bin
-          ./gradlew assembleDebug
+          cat <<'EOF' > gradle.properties
+          org.gradle.jvmargs=-Xmx2048m
+          android.useAndroidX=true
+          EOF
+      - name: Build Debug APK
+        run: gradle assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with:
           name: FlipShift-debug-apk
